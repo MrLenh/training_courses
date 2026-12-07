@@ -1,0 +1,75 @@
+{%- comment -%}
+  A/B testing loader + experiment definitions.
+
+  Install: in layout/theme.liquid, put this as high as possible inside <head>
+  (before other scripts, so changes apply before first paint):
+
+      {% render 'ab-testing' %}
+
+  Experiment ids / variant ids: lowercase letters, digits, "_" or "-" only.
+  The first variant listed must be the control (no changes).
+{%- endcomment -%}
+<script>
+  window.ABTestConfig = {
+    // URL of your collector (see ab-testing/server). No trailing slash.
+    endpoint: 'https://YOUR-COLLECTOR.example.com',
+    ga4: true,            // send ab_exposure / ab_goal events + user property to GA4
+    clarity: true,        // set Clarity custom tags (filter recordings by variant)
+    requireConsent: false,// true = only track after Shopify analytics consent
+    syncCartAttributes: true,
+    antiFlickerMs: 1000,
+
+    page: {
+      type: {{ request.page_type | json }},
+      productHandle: {{ product.handle | json }}
+    },
+
+    experiments: [
+      /* 1) PRODUCT PAGE CONTENT ------------------------------------------- */
+      {
+        id: 'pdp_headline',
+        name: 'Product page headline + CTA',
+        enabled: true,
+        traffic: 1,                       // share of visitors included (0-1)
+        match: { pageTypes: ['product'] },
+        goals: [{ name: 'cta_click', selector: 'button[name="add"], .product-form__submit', event: 'click' }],
+        variants: [
+          { id: 'control', weight: 50 },
+          {
+            id: 'b', weight: 50,
+            changes: [
+              { selector: '.product__title, h1.product-title', text: 'Học xong là làm được - bắt đầu hôm nay' },
+              { selector: 'button[name="add"] span, .product-form__submit span', text: 'Đăng ký khóa học ngay' }
+            ],
+            css: '.product__title{letter-spacing:-.01em}'
+          }
+        ]
+      },
+
+      /* 2) SPLIT URL ------------------------------------------------------ */
+      {
+        id: 'landing_split',
+        name: 'Landing page split',
+        enabled: false,
+        match: { pathRegex: '^/products/your-course-handle$' },
+        variants: [
+          { id: 'control', weight: 50 },
+          { id: 'b', weight: 50, redirect: '/pages/landing-b' }
+        ]
+      },
+
+      /* 3) PURCHASE FLOW -------------------------------------------------- */
+      {
+        id: 'direct_checkout',
+        name: 'Skip cart: buy now',
+        enabled: false,
+        match: { pageTypes: ['product'] },
+        variants: [
+          { id: 'control', weight: 50 },
+          { id: 'b', weight: 50, flow: 'direct_checkout' }
+        ]
+      }
+    ]
+  };
+</script>
+<script src="{{ 'ab-testing.js' | asset_url }}"></script>

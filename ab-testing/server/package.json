@@ -1,0 +1,12 @@
+{
+  "name": "shopify-ab-collector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Collector + dashboard for the Shopify A/B testing script",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A/B Testing Dashboard</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1a1d21; --muted:#667085; --line:#e4e7ec; --good:#067647; --good-bg:#dcfae6; --bad:#b42318; --bad-bg:#fee4e2; --warn:#93370d; --warn-bg:#fef0c7; --accent:#2f5bea; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1216; --card:#171b21; --text:#eef0f3; --muted:#98a2b3; --line:#2a303a; --good:#75e0a7; --good-bg:#053321; --bad:#fda29b; --bad-bg:#3b0f0b; --warn:#fec84b; --warn-bg:#3a2a05; --accent:#7d9bff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; padding:16px 24px; border-bottom:1px solid var(--line); background:var(--card); }
+  h1 { font-size:18px; margin:0; }
+  main { max-width:1100px; margin:0 auto; padding:24px 16px 64px; }
+  .controls { display:flex; gap:8px; align-items:center; }
+  select, button { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--text); cursor:pointer; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:20px; }
+  .card h2 { font-size:16px; margin:0 0 2px; }
+  .meta { color:var(--muted); font-size:12px; margin-bottom:12px; }
+  .tablewrap { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; min-width:760px; }
+  th, td { text-align:right; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; font-weight:600; }
+  .good { color:var(--good); background:var(--good-bg); } .bad { color:var(--bad); background:var(--bad-bg); } .warn { color:var(--warn); background:var(--warn-bg); }
+  .neutral { color:var(--muted); background:var(--line); }
+  .notes { margin-top:12px; display:grid; gap:6px; }
+  .note { padding:8px 10px; border-radius:6px; font-size:13px; }
+  .bar { height:6px; background:var(--line); border-radius:3px; margin-top:4px; min-width:80px; }
+  .bar > i { display:block; height:100%; background:var(--accent); border-radius:3px; }
+  .empty, .error { text-align:center; color:var(--muted); padding:48px 16px; }
+  .help { color:var(--muted); font-size:12px; margin-top:24px; }
+  code { background:var(--line); padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>A/B Testing Dashboard</h1>
+  <div class="controls">
+    <label for="range" class="meta" style="margin:0">Khoảng thời gian</label>
+    <select id="range">
+      <option value="7">7 ngày</option>
+      <option value="14">14 ngày</option>
+      <option value="30" selected>30 ngày</option>
+      <option value="90">90 ngày</option>
+      <option value="0">Tất cả</option>
+    </select>
+    <button id="refresh" type="button">Làm mới</button>
+    <button id="logout" type="button">Đổi token</button>
+  </div>
+</header>
+<main id="main"><div class="empty">Đang tải…</div></main>
+
+<script>
+(function () {
+  var main = document.getElementById('main');
+  var rangeSel = document.getElementById('range');
+  var TOKEN_KEY = 'ab_dash_token';
+
+  function token() {
+    var t = null;
+    try { t = sessionStorage.getItem(TOKEN_KEY); } catch (e) {}
+    if (!t) {
+      t = window.prompt('Nhập DASHBOARD_TOKEN');
+      if (t) { try { sessionStorage.setItem(TOKEN_KEY, t); } catch (e) {} }
+    }
+    return t;
+  }
+  function el(tag, props, children) {
+    var n = document.createElement(tag);
+    if (props) for (var k in props) { if (k === 'class') n.className = props[k]; else n[k] = props[k]; }
+    (children || []).forEach(function (c) { n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return n;
+  }
+  var nf = new Intl.NumberFormat('vi-VN');
+  function pct(x, d) { return x == null ? '–' : (x * 100).toFixed(d == null ? 2 : d) + '%'; }
+  function signedPct(x) { return x == null ? '–' : (x > 0 ? '+' : '') + (x * 100).toFixed(1) + '%'; }
+  function money(v, cur) {
+    try { return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: cur || 'VND', maximumFractionDigits: cur === 'VND' || !cur ? 0 : 2 }).format(v); }
+    catch (e) { return nf.format(Math.round(v)); }
+  }
+  function day(ts) { return new Date(ts).toLocaleDateString('vi-VN'); }
+
+  function verdict(v, exp) {
+    if (v.isControl) return el('span', { class: 'pill neutral' }, ['Control']);
+    var c = v.conversion;
+    if (c.pValue == null) return el('span', { class: 'pill neutral' }, ['Chưa đủ dữ liệu']);
+    var enough = !exp.requiredPerVariant || v.visitors >= exp.requiredPerVariant * 0.5;
+    if (c.pValue < 0.05 && c.uplift > 0) return el('span', { class: 'pill good' }, ['Thắng']);
+    if (c.pValue < 0.05 && c.uplift < 0) return el('span', { class: 'pill bad' }, ['Thua']);
+    return el('span', { class: 'pill warn' }, [enough ? 'Chưa khác biệt' : 'Cần thêm traffic']);
+  }
+
+  function renderExperiment(exp) {
+    var card = el('section', { class: 'card' });
+    card.appendChild(el('h2', null, [exp.id]));
+    card.appendChild(el('div', { class: 'meta' }, [
+      nf.format(exp.totalVisitors) + ' visitors · ' + day(exp.firstSeen) + ' → ' + day(exp.lastSeen)
+    ]));
+
+    var maxVisitors = Math.max.apply(null, exp.variants.map(function (v) { return v.visitors; })) || 1;
+    var goalNames = {};
+    exp.variants.forEach(function (v) { Object.keys(v.goals).forEach(function (g) { goalNames[g] = 1; }); });
+    goalNames = Object.keys(goalNames);
+
+    var head = ['Biến thể', 'Kết luận', 'Visitors', 'Add to cart', 'Checkout', 'Đơn hàng', 'Conv. rate', 'vs control', 'P(thắng)', 'p-value', 'Doanh thu', 'RPV']
+      .concat(goalNames.map(function (g) { return 'Goal: ' + g; }));
+    var thead = el('thead', null, [el('tr', null, head.map(function (h) { return el('th', null, [h]); }))]);
+    var tbody = el('tbody');
+    exp.variants.forEach(function (v) {
+      var c = v.conversion;
+      var upliftCell = el('td', null, [v.isControl ? '–' : signedPct(c.uplift)]);
+      if (!v.isControl && c.pValue != null && c.pValue < 0.05) upliftCell.style.color = c.uplift > 0 ? 'var(--good)' : 'var(--bad)';
+      var first = el('td', null, [el('strong', null, [v.id]), el('div', { class: 'bar' }, [(function () { var i = el('i'); i.style.width = (v.visitors / maxVisitors * 100) + '%'; return i; })()])]);
+      var cells = [
+        first,
+        el('td', null, [verdict(v, exp)]),
+        el('td', null, [nf.format(v.visitors)]),
+        el('td', null, [nf.format(v.addToCart) + ' (' + pct(v.visitors ? v.addToCart / v.visitors : 0, 1) + ')']),
+        el('td', null, [nf.format(v.checkoutStarted) + ' (' + pct(v.visitors ? v.checkoutStarted / v.visitors : 0, 1) + ')']),
+        el('td', null, [nf.format(v.orders)]),
+        el('td', null, [el('strong', null, [pct(c.rateVariant)])]),
+        upliftCell,
+        el('td', null, [v.isControl ? '–' : pct(c.probBeatsControl, 1)]),
+        el('td', null, [v.isControl || c.pValue == null ? '–' : c.pValue < 0.001 ? '<0.001' : c.pValue.toFixed(3)]),
+        el('td', null, [money(v.revenue, v.currency)]),
+        el('td', null, [money(v.revenuePerVisitor, v.currency)])
+      ];
+      goalNames.forEach(function (g) {
+        var n = v.goals[g] || 0;
+        cells.push(el('td', null, [nf.format(n) + ' (' + pct(v.visitors ? n / v.visitors : 0, 1) + ')']));
+      });
+      tbody.appendChild(el('tr', null, cells));
+    });
+    card.appendChild(el('div', { class: 'tablewrap' }, [el('table', null, [thead, tbody])]));
+
+    var notes = el('div', { class: 'notes' });
+    if (exp.srm && exp.srm.mismatch) {
+      notes.appendChild(el('div', { class: 'note bad' }, [
+        'Cảnh báo SRM: tỷ lệ visitors giữa các biến thể lệch bất thường (p=' + exp.srm.pValue.toExponential(1) +
+        '). Kiểm tra lỗi redirect, anti-flicker hoặc bot trước khi tin kết quả.'
+      ]));
+    }
+    var minVisitors = Math.min.apply(null, exp.variants.map(function (v) { return v.visitors; }));
+    if (exp.requiredPerVariant && minVisitors < exp.requiredPerVariant) {
+      notes.appendChild(el('div', { class: 'note warn' }, [
+        'Để phát hiện chênh lệch +10% so với conv. rate hiện tại của control, mỗi biến thể cần khoảng ' +
+        nf.format(exp.requiredPerVariant) + ' visitors (hiện thấp nhất: ' + nf.format(minVisitors) + '). Đừng dừng test sớm khi vừa thấy p < 0.05.'
+      ]));
+    } else if (!exp.requiredPerVariant) {
+      notes.appendChild(el('div', { class: 'note neutral' }, ['Control chưa có đơn hàng nào nên chưa ước lượng được cỡ mẫu cần thiết.']));
+    }
+    if (notes.childNodes.length) card.appendChild(notes);
+    return card;
+  }
+
+  function load() {
+    var t = token();
+    if (!t) { main.replaceChildren(el('div', { class: 'error' }, ['Cần token để xem dashboard.'])); return; }
+    var days = Number(rangeSel.value);
+    var qs = days ? '?from=' + (Date.now() - days * 86400000) : '';
+    fetch('/api/results' + qs, { headers: { Authorization: 'Bearer ' + t } })
+      .then(function (r) {
+        if (r.status === 401) { try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) {} throw new Error('Token không đúng.'); }
+        if (!r.ok) throw new Error('Lỗi server (' + r.status + ').');
+        return r.json();
+      })
+      .then(function (data) {
+        main.replaceChildren();
+        if (!data.experiments.length) {
+          main.appendChild(el('div', { class: 'empty' }, ['Chưa có dữ liệu trong khoảng thời gian này. Kiểm tra snippet đã cài trong theme và collector endpoint đã đúng.']));
+          return;
+        }
+        data.experiments.forEach(function (e) { main.appendChild(renderExperiment(e)); });
+        main.appendChild(el('p', { class: 'help' }, [
+          'Conv. rate = số visitor có đơn hàng / số visitor được phân nhóm (kiểm định z hai phía so với control). ',
+          'P(thắng) là xác suất Bayes biến thể vượt control. RPV = doanh thu trên mỗi visitor. ',
+          'Đối chiếu hành vi chi tiết: Microsoft Clarity lọc theo tag ', el('code', null, ['ab_<experiment_id>']),
+          '; GA4 xem event ', el('code', null, ['ab_exposure']), ' và user property cùng tên.'
+        ]));
+      })
+      .catch(function (e) { main.replaceChildren(el('div', { class: 'error' }, [e.message])); });
+  }
+
+  rangeSel.addEventListener('change', load);
+  document.getElementById('refresh').addEventListener('click', load);
+  document.getElementById('logout').addEventListener('click', function () { try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) {} load(); });
+  load();
+})();
+</script>
+</body>
+</html>
